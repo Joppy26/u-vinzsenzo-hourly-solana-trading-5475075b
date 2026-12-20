@@ -26,9 +26,14 @@ Strategy (long only, paper money, no network, deterministic):
 4. Turnover control: a symbol is only traded when its current weight
    differs from target by more than 4% of equity, and rebalances are
    12 bars apart, so fees (10 bps) plus slippage (5 bps) plus pool
-   impact stay a small drag. Sells go out on the rebalance bar; buys
-   follow on the next bar, because a sell's proceeds never fund a buy
-   in the same reply.
+   impact stay a small drag. One exception: a zero target always
+   exits in full, however small the position. The band exists to
+   avoid paying fees on marginal reweights, not to strand dust
+   positions the strategy has decided to hold none of; without the
+   exception the all-cash downtrend and drawdown targets would
+   quietly keep up to 4% per symbol invested. Sells go out on the
+   rebalance bar; buys follow on the next bar, because a sell's
+   proceeds never fund a buy in the same reply.
 5. Drawdown circuit breaker: if equity falls 12% below its peak, gross
    exposure is capped at 30%; at 18% below peak the target is all
    cash. This protects the 25% maximum-drawdown guardrail.
@@ -82,13 +87,20 @@ class Bot:
         if len(series) < 2:
             return 0.0
         back = min(horizon, len(series) - 1)
-        return math.log(series[-1] / series[-1 - back])
+        latest, earlier = series[-1], series[-1 - back]
+        if latest <= 0 or earlier <= 0:
+            return 0.0  # a bad print must not crash the entry mid-window
+        return math.log(latest / earlier)
 
     def _volatility(self, symbol):
         series = self.closes[symbol][-25:]
-        if len(series) < 4:
+        returns = [
+            math.log(series[i] / series[i - 1])
+            for i in range(1, len(series))
+            if series[i] > 0 and series[i - 1] > 0
+        ]
+        if len(returns) < 3:
             return 0.005
-        returns = [math.log(series[i] / series[i - 1]) for i in range(1, len(series))]
         return max(statistics.pstdev(returns), 0.0015)
 
     def _score(self, symbol):
@@ -136,7 +148,10 @@ class Bot:
         for s in symbols:
             excess = current[s] - target[s]
             holding = state.positions.get(s)
-            if holding and excess > NO_TRADE_BAND:
+            # A zero target is an exit decision, not a reweight: sell the
+            # whole position even inside the no-trade band, so dust
+            # cannot keep the book invested against a cash target.
+            if holding and excess > 0 and (target[s] == 0 or excess > NO_TRADE_BAND):
                 fraction = min(1.0, excess / current[s]) if current[s] > 0 else 1.0
                 qty = holding.qty if target[s] == 0 else int(holding.qty * fraction)
                 if qty > 0 and state.value(s, qty) >= MIN_ORDER_FRACTION * state.equity:
@@ -174,7 +189,7 @@ class Bot:
         symbols = [s["symbol"] for s in state.hello["symbols"]]
         for s in symbols:
             close = state.close(s)
-            if close is not None:
+            if close is not None and close > 0:
                 self.closes[s].append(close)
             elif self.closes[s]:
                 self.closes[s].append(self.closes[s][-1])
@@ -184,7 +199,8 @@ class Bot:
         if self.first_tradable_seq is None:
             self.first_tradable_seq = state.seq
         rel = state.seq - self.first_tradable_seq
-        priced = [s for s in symbols if state.close(s) is not None]
+        priced = [s for s in symbols
+                  if state.close(s) is not None and state.close(s) > 0]
         if not priced or state.equity <= 0:
             return []
         current = self._current_weights(state, symbols)

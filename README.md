@@ -39,9 +39,12 @@ Long only, no leverage, no shorts, deterministic, no network calls.
    from target by more than 4% of equity, rebalances are 12 bars
    apart, and per-symbol weight is capped at 24.5% (under the
    template's 25% cap), so the 10 bps fee, 5 bps slippage and pool
-   impact stay a small drag. Sells go out on the rebalance bar and
-   buys follow on the next bar, since a sell's proceeds never fund a
-   buy in the same reply.
+   impact stay a small drag. The one exception is a zero target,
+   which always exits in full however small the position: the band
+   avoids fees on marginal reweights, but it should not strand dust
+   positions against an all-cash downtrend or drawdown target. Sells
+   go out on the rebalance bar and buys follow on the next bar, since
+   a sell's proceeds never fund a buy in the same reply.
 5. **Drawdown circuit breaker.** Equity 12% below its peak caps gross
    exposure at 30%; 18% below peak the target is all cash, protecting
    the 25% maximum-drawdown guardrail.
